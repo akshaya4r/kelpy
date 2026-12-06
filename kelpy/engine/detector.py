@@ -1,0 +1,172 @@
+"""Drift detector and stream monitor.
+
+DriftDetector compares one window against a fitted reference.
+StreamMonitor slides a window over a stream and decides when to raise an alarm.
+Both are modality-agnostic: they only see FeatureFrames.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from sklearn.decomposition import PCA
+
+from .frame import FeatureFrame
+from .twosample import TestResult, _median_bandwidth, chi2_test, ks_test, mmd_test
+
+
+@dataclass
+class DriftReport:
+    drift: bool
+    p_value: float  # Bonferroni-combined over groups
+    groups: dict[str, TestResult] = field(default_factory=dict)
+
+    def culprit(self) -> str | None:
+        """Group with the strongest evidence of drift."""
+        if not self.groups:
+            return None
+        return min(self.groups, key=lambda g: self.groups[g].p_value)
+
+    def explain(self, k: int = 3) -> str:
+        if not self.drift:
+            return f"no drift (p={self.p_value:.3g})"
+        g = self.culprit()
+        top = ", ".join(f"{name} ({score:.2f})" for name, score in self.groups[g].top(k))
+        return f"drift (p={self.p_value:.3g}) in group '{g}' via {self.groups[g].test}; top: {top}"
+
+
+class DriftDetector:
+    """Fit on a reference window, then test any later window against it.
+
+    Parameters
+    ----------
+    alpha: significance level for a single check.
+    max_dim: embeddings are projected onto this many principal components
+        (fitted on the reference) before the MMD test.
+    max_samples: windows larger than this are subsampled for the MMD test.
+    n_perm: permutations for the MMD p-value.
+    """
+
+    def __init__(self, alpha: float = 0.01, max_dim: int = 32, max_samples: int = 400, n_perm: int = 200, seed: int = 0):
+        self.alpha = alpha
+        self.max_dim = max_dim
+        self.max_samples = max_samples
+        self.n_perm = n_perm
+        self.rng = np.random.default_rng(seed)
+        self.reference: FeatureFrame | None = None
+        self._pca: dict[str, PCA] = {}
+        self._bandwidth: dict[str, float] = {}
+
+    # -------------------------------------------------------------------- fitting
+    def fit(self, reference: FeatureFrame) -> "DriftDetector":
+        self.reference = reference
+        self._pca.clear()
+        self._bandwidth.clear()
+        self._ref_emb: dict[str, np.ndarray] = {}
+        for name, g in reference.groups.items():
+            if g.kind != "embedding":
+                continue
+            X = g.data
+            # Fit the projection on one half and keep the other half as the
+            # reference sample. If the PCA saw the reference sample, that sample
+            # would look systematically different from any new data (overfit
+            # components), and every window would be flagged as drift.
+            perm = self.rng.permutation(len(X))
+            fit_idx, ref_idx = perm[: len(X) // 2], perm[len(X) // 2 :]
+            k = min(self.max_dim, X.shape[1], len(fit_idx) - 1)
+            pca = PCA(n_components=k, random_state=0).fit(X[fit_idx])
+            self._pca[name] = pca
+            Z = self._standardize(name, pca.transform(X[ref_idx]))
+            self._ref_emb[name] = Z
+            # Fix the kernel bandwidth on the reference so it can't adapt to the drift.
+            self._bandwidth[name] = _median_bandwidth(Z, self.rng)
+        return self
+
+    def _standardize(self, name: str, Z: np.ndarray) -> np.ndarray:
+        sd = np.sqrt(self._pca[name].explained_variance_) + 1e-9
+        return Z / sd
+
+    def _sub(self, A: np.ndarray) -> np.ndarray:
+        if len(A) > self.max_samples:
+            A = A[self.rng.choice(len(A), self.max_samples, replace=False)]
+        return A
+
+    # -------------------------------------------------------------------- testing
+    def test(self, current: FeatureFrame) -> DriftReport:
+        if self.reference is None:
+            raise RuntimeError("call fit() first")
+        results: dict[str, TestResult] = {}
+        for name, ref_g in self.reference.groups.items():
+            cur_g = current.groups[name]
+            if ref_g.kind == "numeric":
+                results[name] = ks_test(ref_g.data, cur_g.data, ref_g.names)
+            elif ref_g.kind == "categorical":
+                results[name] = chi2_test(ref_g.data, cur_g.data)
+            else:
+                pca = self._pca[name]
+                X = self._sub(self._ref_emb[name])
+                Y = self._standardize(name, pca.transform(self._sub(cur_g.data)))
+                names = [f"pc{i}" for i in range(X.shape[1])]
+                results[name] = mmd_test(
+                    X, Y, n_perm=self.n_perm, rng=self.rng, bandwidth=self._bandwidth[name], feature_names=names
+                )
+        p = min(1.0, min(r.p_value for r in results.values()) * len(results))
+        return DriftReport(drift=p < self.alpha, p_value=p, groups=results)
+
+
+@dataclass
+class Check:
+    index: int  # stream position at the end of the tested window
+    report: DriftReport
+
+
+@dataclass
+class MonitorResult:
+    checks: list[Check]
+    alarm_index: int | None  # stream position where the alarm fired, None if never
+
+    @property
+    def alarmed(self) -> bool:
+        return self.alarm_index is not None
+
+    def alarm_report(self) -> DriftReport | None:
+        for c in self.checks:
+            if c.index == self.alarm_index:
+                return c.report
+        return None
+
+
+class StreamMonitor:
+    """Sliding-window monitoring of a stream against a fixed reference.
+
+    The first ``ref_size`` samples form the reference. After that, every
+    ``stride`` samples the last ``window`` samples are tested. An alarm fires
+    after ``patience`` consecutive drift checks, which suppresses one-off false
+    alarms from repeated testing.
+    """
+
+    def __init__(self, detector: DriftDetector, ref_size: int = 200, window: int = 100, stride: int = 25, patience: int = 2):
+        self.detector = detector
+        self.ref_size = ref_size
+        self.window = window
+        self.stride = stride
+        self.patience = patience
+
+    def run(self, stream: FeatureFrame, stop_at_alarm: bool = True) -> MonitorResult:
+        if len(stream) < self.ref_size + self.window:
+            raise ValueError("stream is shorter than ref_size + window")
+        self.detector.fit(stream.slice(0, self.ref_size))
+        checks: list[Check] = []
+        streak, alarm = 0, None
+        end = self.ref_size + self.window
+        while end <= len(stream):
+            report = self.detector.test(stream.slice(end - self.window, end))
+            checks.append(Check(end, report))
+            streak = streak + 1 if report.drift else 0
+            if streak >= self.patience and alarm is None:
+                alarm = end
+                if stop_at_alarm:
+                    break
+            end += self.stride
+        return MonitorResult(checks, alarm)
