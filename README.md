@@ -68,6 +68,8 @@ python -m kelpy.bench.vision.digits_smoke   # 3 s vision sanity check
 
 ```bash
 ollama pull qwen2.5:7b && ollama pull qwen2.5:3b
+# The agent's prompt plus tool schemas outgrow Ollama's default context window:
+OLLAMA_CONTEXT_LENGTH=8192 ollama serve   # keep this running in its own terminal
 # Pilot first: is the 7B model good enough at tool calling?
 python -m kelpy.bench.agent.run --drift none --n 20 --out runs/pilot.jsonl
 python -c "import json; e=[json.loads(l) for l in open('runs/pilot.jsonl')]; print(sum(x['success'] for x in e)/len(e))"
@@ -107,5 +109,7 @@ Results are written to `results/*/summary.md` and `scores.csv`.
   something human-readable (example images or texts per direction) is open work.
 - **Latency features** react to infrastructure noise as well as agent behaviour.
   Check the `none` condition before trusting duration-driven alarms.
+- **Ollama is reached through its OpenAI-compatible endpoint** (`/v1`) so tool calls are native.
+  LiteLLM's `ollama_chat` route fell back to prompt-based JSON that 7B models garble.
 - **Small local models** (7B) are weaker tool users than production API models.
   Validate the final results on a small API-model run.

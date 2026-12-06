@@ -47,9 +47,23 @@ def make_model(model_id: str, api_base: str, num_ctx: int, temperature: float):
         from .fake import ScriptedModel
 
         return ScriptedModel(variant=model_id.split(":", 1)[1])
-    from smolagents import LiteLLMModel
+    if model_id.startswith(("ollama/", "ollama_chat/")):
+        # Use Ollama's OpenAI-compatible endpoint: it passes tools natively, so the
+        # model returns structured tool calls. LiteLLM's ollama provider can fall back
+        # to prompt-based JSON tool calls, which small models garble (single-quoted
+        # dicts, prose around the JSON) and smolagents then fails to parse.
+        # Context length can't be set per request here: start Ollama with
+        # OLLAMA_CONTEXT_LENGTH=8192 (see README).
+        from smolagents import OpenAIServerModel
 
-    return LiteLLMModel(model_id=model_id, api_base=api_base, api_key="", num_ctx=num_ctx, temperature=temperature)
+        base = api_base.rstrip("/")
+        if not base.endswith("/v1"):
+            base += "/v1"
+        return OpenAIServerModel(model_id=model_id.split("/", 1)[1], api_base=base, api_key="ollama",
+                                 temperature=temperature)
+    from smolagents import LiteLLMModel  # hosted APIs, e.g. "anthropic/...", "openai/..."
+
+    return LiteLLMModel(model_id=model_id, api_key=None, temperature=temperature)
 
 
 def episode_record(agent, task, cond: Condition, answer, started: float, ended: float, run_error: str | None) -> dict:
