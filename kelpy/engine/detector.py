@@ -32,8 +32,12 @@ class DriftReport:
         if not self.drift:
             return f"no drift (p={self.p_value:.3g})"
         g = self.culprit()
-        top = ", ".join(f"{name} ({score:.2f})" for name, score in self.groups[g].top(k))
-        return f"drift (p={self.p_value:.3g}) in group '{g}' via {self.groups[g].test}; top: {top}"
+        r = self.groups[g]
+        top = ", ".join(f"{name} ({score:.2f})" for name, score in r.top(k))
+        msg = f"drift (p={self.p_value:.3g}) in group '{g}' via {r.test}; top: {top}"
+        if r.new_tokens and any(name == "<new>" for name, _ in r.top(k)):
+            msg += "; <new> = " + ", ".join(f"{t} x{c}" for t, c in list(r.new_tokens.items())[:k])
+        return msg
 
 
 class DriftDetector:

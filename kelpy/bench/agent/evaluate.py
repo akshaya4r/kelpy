@@ -17,6 +17,7 @@ import numpy as np
 
 from ...adapters.agent import episodes_to_frame, load_episodes
 from ..evaluate import run_dashboard, run_kelpy, summary_table, to_rows
+from .run import repair_tool_names
 
 DASHBOARD_METRICS = ["success", "duration_s", "total_tokens", "n_errors"]
 
@@ -35,7 +36,7 @@ def dashboard_matrix(episodes: list[dict]) -> np.ndarray:
 
 
 def evaluate_file(path: Path, text_embeddings: bool = False, **monitor_kwargs):
-    eps = sorted(load_episodes(path), key=lambda e: e.get("index", 0))
+    eps = repair_tool_names(sorted(load_episodes(path), key=lambda e: e.get("index", 0)))
     kind = eps[0].get("drift_kind", path.stem)
     drift_at = eps[0].get("drift_at")
     embed = None

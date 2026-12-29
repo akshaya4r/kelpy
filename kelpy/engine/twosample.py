@@ -20,6 +20,8 @@ class TestResult:
     p_value: float
     # feature name -> score (higher = contributes more to the detected shift)
     attribution: dict[str, float] = field(default_factory=dict)
+    # categorical only: tokens pooled into "<new>" (unseen in the reference) -> count in the window
+    new_tokens: dict[str, int] = field(default_factory=dict)
 
     def top(self, k: int = 3) -> list[tuple[str, float]]:
         return sorted(self.attribution.items(), key=lambda kv: -kv[1])[:k]
@@ -213,4 +215,5 @@ def chi2_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], min_expe
         # across groups, so extrapolate the tail. Only used below the floor.
         z = (observed - null.mean()) / (null.std() + 1e-12)
         p_value = min(p_value, float(stats.norm.sf(z)))
-    return TestResult("chi2", float(chi2), float(p_value), dict(zip(labels, resid.tolist())))
+    new_tokens = dict(sorted(((t, c) for t, c in cur.items() if t not in ref), key=lambda kv: -kv[1]))
+    return TestResult("chi2", float(chi2), float(p_value), dict(zip(labels, resid.tolist())), new_tokens)

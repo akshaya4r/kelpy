@@ -24,6 +24,7 @@ from scipy import stats
 
 from ...adapters.agent import episodes_to_frame, load_episodes
 from ...engine import DriftDetector, FeatureFrame, StreamMonitor
+from .run import repair_tool_names
 from .sim import simulate_episodes
 
 GROUP = "trajectory"
@@ -53,7 +54,7 @@ def _line(label, fires, checks, alarmed, streams, level):
 def real(files: list[Path], reps: int, alpha: float, ref_size=150, window=50, stride=10, patience=2) -> None:
     tot = [0, 0, 0, 0]
     for f in files:
-        eps = sorted(load_episodes(f), key=lambda e: e.get("index", 0))
+        eps = repair_tool_names(sorted(load_episodes(f), key=lambda e: e.get("index", 0)))
         drift_at = eps[0].get("drift_at") or len(eps)
         frame = episodes_to_frame(eps[:drift_at])
         rng = np.random.default_rng(0)

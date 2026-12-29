@@ -75,3 +75,9 @@ def test_monitor_catches_drift_after_onset():
     stream = FeatureFrame.concat([make_frame(rng, 250), make_frame(rng, 150, shift=1.0)])
     res = StreamMonitor(DriftDetector(n_perm=100), ref_size=150, window=50, stride=10).run(stream)
     assert res.alarmed and res.alarm_index > 250
+
+
+def test_explanation_names_new_tokens():
+    det = DriftDetector().fit(FeatureFrame({"tok": Group("categorical", [["a>b"], ["a>c"]] * 100)}))
+    rep = det.test(FeatureFrame({"tok": Group("categorical", [["a>b"]] * 30 + [["a>b", "err:get_order"]] * 20)}))
+    assert rep.drift and "err:get_order x20" in rep.explain()

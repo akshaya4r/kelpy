@@ -75,3 +75,19 @@ def test_vision_smoke_beats_chance_without_false_alarms():
     null = [s for s in kelpy if s.drift_at is None]
     assert sum(s.detected for s in drift) / len(drift) > 0.6
     assert sum(s.false_alarm for s in null) <= 1
+
+
+def test_failed_tool_calls_keep_the_tool_name(tmp_path):
+    from kelpy.adapters.agent import _tokens
+    from kelpy.bench.agent.run import repair_tool_names, run
+
+    out = run(tmp_path / "f.jsonl", DriftSpec("tool_failure", failure_rate=0.5), n=40, drift_at=0,
+              model_id="fake:a", log_every=0)
+    eps = load_episodes(out)
+    failed = [s for e in eps for s in e["steps"] if s["error"] and "503" in s["error"]]
+    assert failed and all(s["tool"] == "get_order" for s in failed)
+    assert any("err:get_order" in _tokens(e) for e in eps)
+    # records written before the fix are repaired on load
+    for s in failed:
+        s["tool"] = None
+    assert all(s["tool"] == "get_order" for s in failed if repair_tool_names(eps))

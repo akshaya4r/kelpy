@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import time
 from pathlib import Path
 
@@ -66,6 +67,31 @@ def make_model(model_id: str, api_base: str, num_ctx: int, temperature: float):
     return LiteLLMModel(model_id=model_id, api_key=None, temperature=temperature)
 
 
+_TOOL_ERROR = re.compile(r"Error executing tool '([^']+)'")
+
+
+def tool_from_error(error: str | None) -> str | None:
+    """Name of the tool a smolagents step error came from, if it says so.
+
+    When a tool raises, smolagents leaves the step's tool_calls empty and keeps
+    the tool name only in the error text ("Error executing tool 'get_order' ...").
+    """
+    m = _TOOL_ERROR.match(error or "")
+    return m.group(1) if m else None
+
+
+def repair_tool_names(episodes: list[dict]) -> list[dict]:
+    """Fill in the tool of failed tool steps recorded before episode_record did it.
+
+    Changes the given episode dicts in place (not the files) and returns them.
+    """
+    for ep in episodes:
+        for st in ep.get("steps", []):
+            if st.get("tool") is None and st.get("error"):
+                st["tool"] = tool_from_error(st["error"])
+    return episodes
+
+
 def episode_record(agent, task, cond: Condition, answer, started: float, ended: float, run_error: str | None) -> dict:
     from smolagents.memory import ActionStep
 
@@ -81,7 +107,7 @@ def episode_record(agent, task, cond: Condition, answer, started: float, ended: 
         err = str(st.error) if st.error else None
         calls = [c for c in (st.tool_calls or []) if c.name != "final_answer"]
         if not calls:
-            steps.append({"tool": None, "arguments": {}, "error": err, "duration_s": dur,
+            steps.append({"tool": tool_from_error(err), "arguments": {}, "error": err, "duration_s": dur,
                           "input_tokens": in_tok, "output_tokens": out_tok})
         for j, c in enumerate(calls):  # token cost attributed to the first call of a step
             args = c.arguments if isinstance(c.arguments, dict) else {"raw": str(c.arguments)}
