@@ -114,13 +114,51 @@ def ks_test(X: np.ndarray, Y: np.ndarray, feature_names: list[str]) -> TestResul
 # ----------------------------------------------------------------------------- chi-square
 
 
-def chi2_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], min_expected: float = 5.0) -> TestResult:
-    """Chi-square test on aggregated token counts (reference vs current window).
+def _chi2_stats(R: np.ndarray, U: np.ndarray, min_expected: float) -> np.ndarray:
+    """Chi-square statistic of the pooled table, for many splits at once.
+
+    R and U are (B, V) token counts of the reference and current side of B
+    splits, over a vocabulary of V tokens. Pooling follows ``chi2_test``: tokens
+    absent from the reference side go to "<new>", rare ones to "<rare>".
+    """
+    n_ref, n_cur = R.sum(1, keepdims=True), U.sum(1, keepdims=True)
+    N = n_ref + n_cur
+    T = R + U
+    frac = n_cur / N
+    in_ref = R > 0
+    rare = in_ref & (np.minimum(T * frac, T * (1 - frac)) < min_expected)
+    keep = in_ref & ~rare
+
+    def contrib(r, c):  # Pearson contribution of one column, (r, c) observed
+        t = r + c
+        with np.errstate(divide="ignore", invalid="ignore"):
+            e_r, e_c = t * n_ref / N, t * n_cur / N
+            out = (r - e_r) ** 2 / e_r + (c - e_c) ** 2 / e_c
+        return np.where(t > 0, out, 0.0)
+
+    stat = (contrib(R, U) * keep).sum(1, keepdims=True)
+    rare_r, rare_c = (R * rare).sum(1, keepdims=True), (U * rare).sum(1, keepdims=True)
+    new_c = (U * ~in_ref).sum(1, keepdims=True)
+    stat = stat + contrib(rare_r, rare_c) + contrib(np.zeros_like(new_c), new_c)
+    n_cols = keep.sum(1, keepdims=True) + (rare_r + rare_c > 0) + (new_c > 0)
+    valid = (n_cols >= 2) & (n_ref > 0) & (n_cur > 0)
+    return np.where(valid, stat, 0.0)[:, 0]
+
+
+def chi2_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], min_expected: float = 5.0,
+              n_perm: int = 2000, rng: np.random.Generator | None = None) -> TestResult:
+    """Chi-square statistic on aggregated token counts, with a run-level permutation p-value.
 
     Tokens too rare to test reliably are pooled into "<rare>". Tokens never seen
     in the reference are pooled into "<new>" so that brand-new behaviour (a tool
     never called before) is visible as its own signal.
+
+    The p-value comes from reassigning whole samples (runs) between reference
+    and window, not from the chi-square distribution. Tokens from one run are
+    correlated (a task fixes most of its tool sequence), so the analytic
+    p-value, which treats every token as independent, fires far too often.
     """
+    rng = rng or np.random.default_rng(0)
     ref = Counter(t for toks in ref_tokens for t in toks)
     cur = Counter(t for toks in cur_tokens for t in toks)
     n_ref, n_cur = sum(ref.values()), sum(cur.values())
@@ -150,6 +188,29 @@ def chi2_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], min_expe
         return TestResult("chi2", 0.0, 1.0)
 
     table = np.array([rows_ref, rows_cur], dtype=float)
-    chi2, p, _, expected = stats.chi2_contingency(table, correction=False)
+    chi2, _, _, expected = stats.chi2_contingency(table, correction=False)
     resid = np.abs((table[1] - expected[1]) / np.sqrt(expected[1] + 1e-9))
-    return TestResult("chi2", float(chi2), float(p), dict(zip(labels, resid.tolist())))
+
+    # Per-run count matrix over the pooled vocabulary, then B random splits.
+    vocab_all = sorted(set(ref) | set(cur))
+    col = {t: j for j, t in enumerate(vocab_all)}
+    runs = list(ref_tokens) + list(cur_tokens)
+    C = np.zeros((len(runs), len(vocab_all)))
+    for i, toks in enumerate(runs):
+        for t in toks:
+            C[i, col[t]] += 1
+    n = len(ref_tokens)
+    observed = _chi2_stats(C[:n].sum(0)[None], C[n:].sum(0)[None], min_expected)[0]
+    order = np.argsort(rng.random((n_perm, len(runs))), axis=1)
+    mask = np.zeros((n_perm, len(runs)))
+    np.put_along_axis(mask, order[:, :n], 1.0, axis=1)
+    R = mask @ C
+    null = _chi2_stats(R, C.sum(0)[None] - R, min_expected)
+    exceed = int((null >= observed - 1e-9 * max(1.0, observed)).sum())
+    p_value = (exceed + 1) / (n_perm + 1)
+    if exceed == 0:
+        # As in mmd_test: the permutation floor is too coarse after Bonferroni
+        # across groups, so extrapolate the tail. Only used below the floor.
+        z = (observed - null.mean()) / (null.std() + 1e-12)
+        p_value = min(p_value, float(stats.norm.sf(z)))
+    return TestResult("chi2", float(chi2), float(p_value), dict(zip(labels, resid.tolist())))

@@ -46,13 +46,17 @@ class DriftDetector:
         (fitted on the reference) before the MMD test.
     max_samples: windows larger than this are subsampled for the MMD test.
     n_perm: permutations for the MMD p-value.
+    n_perm_categorical: run-level permutations for the categorical (chi-square) p-value.
+        Counts are cheap to permute, so this can be much larger than ``n_perm``.
     """
 
-    def __init__(self, alpha: float = 0.01, max_dim: int = 32, max_samples: int = 400, n_perm: int = 200, seed: int = 0):
+    def __init__(self, alpha: float = 0.01, max_dim: int = 32, max_samples: int = 400, n_perm: int = 200, seed: int = 0,
+                 n_perm_categorical: int = 2000):
         self.alpha = alpha
         self.max_dim = max_dim
         self.max_samples = max_samples
         self.n_perm = n_perm
+        self.n_perm_categorical = n_perm_categorical
         self.rng = np.random.default_rng(seed)
         self.reference: FeatureFrame | None = None
         self._pca: dict[str, PCA] = {}
@@ -102,7 +106,7 @@ class DriftDetector:
             if ref_g.kind == "numeric":
                 results[name] = ks_test(ref_g.data, cur_g.data, ref_g.names)
             elif ref_g.kind == "categorical":
-                results[name] = chi2_test(ref_g.data, cur_g.data)
+                results[name] = chi2_test(ref_g.data, cur_g.data, n_perm=self.n_perm_categorical, rng=self.rng)
             else:
                 pca = self._pca[name]
                 X = self._sub(self._ref_emb[name])

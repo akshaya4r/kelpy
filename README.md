@@ -18,7 +18,7 @@ raw data ──adapter──▶ FeatureFrame ──▶ DriftDetector ──▶ S
 |---|---|---|---|
 | `numeric` | steps per run, latency, tokens | per-feature KS, Bonferroni | which metric moved |
 | `embedding` | image / text embeddings | MMD (RBF, PCA fitted on held-out reference half, permutation p-value) | which principal directions moved |
-| `categorical` | tool-call bigrams, error markers | chi-square on counts, unseen tokens pooled as `<new>` | which transitions changed |
+| `categorical` | tool-call bigrams, error markers | chi-square statistic on counts, unseen tokens pooled as `<new>`; p-value by shuffling whole runs | which transitions changed |
 
 Group p-values are Bonferroni-combined. `StreamMonitor` slides a window over the
 stream and alarms only after `patience` consecutive positive checks, which keeps
