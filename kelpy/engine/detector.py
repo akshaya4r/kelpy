@@ -133,6 +133,7 @@ class Check:
 class MonitorResult:
     checks: list[Check]
     alarm_index: int | None  # stream position where the alarm fired, None if never
+    streak_start: int | None = None  # position of the first check in the alarm's streak
 
     @property
     def alarmed(self) -> bool:
@@ -166,15 +167,17 @@ class StreamMonitor:
             raise ValueError("stream is shorter than ref_size + window")
         self.detector.fit(stream.slice(0, self.ref_size))
         checks: list[Check] = []
-        streak, alarm = 0, None
+        streak, alarm, start, alarm_start = 0, None, None, None
         end = self.ref_size + self.window
         while end <= len(stream):
             report = self.detector.test(stream.slice(end - self.window, end))
             checks.append(Check(end, report))
             streak = streak + 1 if report.drift else 0
+            if streak == 1:
+                start = end
             if streak >= self.patience and alarm is None:
-                alarm = end
+                alarm, alarm_start = end, start
                 if stop_at_alarm:
                     break
             end += self.stride
-        return MonitorResult(checks, alarm)
+        return MonitorResult(checks, alarm, alarm_start)

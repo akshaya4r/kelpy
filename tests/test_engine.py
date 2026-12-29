@@ -81,3 +81,20 @@ def test_explanation_names_new_tokens():
     det = DriftDetector().fit(FeatureFrame({"tok": Group("categorical", [["a>b"], ["a>c"]] * 100)}))
     rep = det.test(FeatureFrame({"tok": Group("categorical", [["a>b"]] * 30 + [["a>b", "err:get_order"]] * 20)}))
     assert rep.drift and "err:get_order x20" in rep.explain()
+
+
+def test_scoring_requires_every_alarm_check_to_include_drift():
+    from kelpy.bench.evaluate import _score
+
+    # tool_failure on 7 December: checks at 250 (episodes 200-249, all pre-drift) and 260
+    early = _score("kelpy", "tool_failure", 250, alarm_at=260, streak_start=250)
+    assert early.false_alarm and not early.detected and early.delay is None
+    valid = _score("kelpy", "tool_failure", 250, alarm_at=290, streak_start=280)
+    assert valid.detected and valid.delay == 40
+
+
+def test_monitor_records_streak_start():
+    rng = np.random.default_rng(4)
+    stream = FeatureFrame.concat([make_frame(rng, 250), make_frame(rng, 150, shift=1.0)])
+    res = StreamMonitor(DriftDetector(n_perm=100), ref_size=150, window=50, stride=10, patience=2).run(stream)
+    assert res.streak_start == res.alarm_index - 10

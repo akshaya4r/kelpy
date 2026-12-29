@@ -86,8 +86,7 @@ def sim(ns: list[int], streams: int, alpha: float, skip_rate: float, ref_size=20
         eps = simulate_episodes(onset, rng) + simulate_episodes(n - onset, rng, skip_rate=skip_rate)
         res = StreamMonitor(DriftDetector(alpha=alpha, seed=s), ref_size, window, stride, patience).run(
             episodes_to_frame(eps))
-        first = res.alarm_index is not None and res.alarm_index - (patience - 1) * stride > onset
-        caught += bool(first)
+        caught += res.alarmed and res.streak_start > onset
     k = min(streams, 100)
     print(f"sim, {n} runs, agent skips get_product on {skip_rate:.0%} of orders from run {onset}: "
           f"caught after onset in {caught}/{k} streams")
