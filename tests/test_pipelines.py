@@ -1,5 +1,6 @@
 """End-to-end checks that need no model server, GPU or downloads."""
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -91,3 +92,21 @@ def test_failed_tool_calls_keep_the_tool_name(tmp_path):
     for s in failed:
         s["tool"] = None
     assert all(s["tool"] == "get_order" for s in failed if repair_tool_names(eps))
+
+
+def test_latency_is_reported_but_does_not_alarm():
+    """A slower machine changes run time, not behaviour: report it, don't alarm on it."""
+    from kelpy.bench.agent.sim import simulate_episodes
+    from kelpy.engine import DriftDetector
+
+    rng = np.random.default_rng(5)
+    ref, cur = simulate_episodes(200, rng), simulate_episodes(100, rng)
+    for e in cur:  # same runs, three times slower
+        e["duration_s"] *= 3
+        for s in e["steps"]:
+            s["duration_s"] *= 3
+    frame = episodes_to_frame(ref)
+    assert "duration_s" not in frame.groups["metrics"].names and not frame.groups["latency"].alarm
+    rep = DriftDetector().fit(frame).test(episodes_to_frame(cur))
+    assert not rep.drift and rep.culprit() != "latency"
+    assert "latency" in rep.notices() and "also changed (report only): 'latency'" in rep.explain()

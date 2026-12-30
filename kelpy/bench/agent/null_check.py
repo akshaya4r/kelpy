@@ -9,7 +9,7 @@ time, then monitor the shuffled stream (agent-bench settings).
 defaults), plus streams where the agent starts skipping a step, to check that
 the test still detects drift.
 
-The tool-call test's own level is alpha / number of groups (Bonferroni inside
+The tool-call test's own level is alpha / number of alarm groups (Bonferroni inside
 the detector), so with two groups and alpha 0.01 the target is 0.5% of checks.
 """
 
@@ -39,7 +39,7 @@ def clopper_pearson(k: int, n: int, conf: float = 0.95) -> tuple[float, float]:
 
 def _monitor(frame: FeatureFrame, seed: int, alpha: float, **kw):
     res = StreamMonitor(DriftDetector(alpha=alpha, seed=seed), **kw).run(frame, stop_at_alarm=False)
-    level = alpha / len(frame.groups)
+    level = alpha / sum(g.alarm for g in frame.groups.values())
     fires = sum(c.report.groups[GROUP].p_value < level for c in res.checks)
     return fires, len(res.checks), res.alarmed, level
 

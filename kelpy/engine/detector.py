@@ -21,24 +21,36 @@ CATEGORICAL_TESTS = {"chi2+runmax": chi2_runmax_test, "chi2": chi2_test, "runmax
 @dataclass
 class DriftReport:
     drift: bool
-    p_value: float  # Bonferroni-combined over groups
+    p_value: float  # Bonferroni-combined over the alarm groups
     groups: dict[str, TestResult] = field(default_factory=dict)
+    # groups that are tested and reported but left out of the drift decision
+    report_only: frozenset[str] = frozenset()
+    alpha: float = 0.01
 
     def culprit(self) -> str | None:
-        """Group with the strongest evidence of drift."""
-        if not self.groups:
+        """Alarm group with the strongest evidence of drift."""
+        alarm = [g for g in self.groups if g not in self.report_only]
+        if not alarm:
             return None
-        return min(self.groups, key=lambda g: self.groups[g].p_value)
+        return min(alarm, key=lambda g: self.groups[g].p_value)
+
+    def notices(self) -> dict[str, TestResult]:
+        """Report-only groups that changed at level alpha (each tested on its own)."""
+        return {g: r for g, r in self.groups.items() if g in self.report_only and r.p_value < self.alpha}
 
     def explain(self, k: int = 3) -> str:
         if not self.drift:
-            return f"no drift (p={self.p_value:.3g})"
-        g = self.culprit()
-        r = self.groups[g]
-        top = ", ".join(f"{name} ({score:.2f})" for name, score in r.top(k))
-        msg = f"drift (p={self.p_value:.3g}) in group '{g}' via {r.test}; top: {top}"
-        if r.new_tokens and any(name == "<new>" or name in r.new_tokens for name, _ in r.top(k)):
-            msg += "; <new> = " + ", ".join(f"{t} x{c}" for t, c in list(r.new_tokens.items())[:k])
+            msg = f"no drift (p={self.p_value:.3g})"
+        else:
+            g = self.culprit()
+            r = self.groups[g]
+            top = ", ".join(f"{name} ({score:.2f})" for name, score in r.top(k))
+            msg = f"drift (p={self.p_value:.3g}) in group '{g}' via {r.test}; top: {top}"
+            if r.new_tokens and any(name == "<new>" or name in r.new_tokens for name, _ in r.top(k)):
+                msg += "; <new> = " + ", ".join(f"{t} x{c}" for t, c in list(r.new_tokens.items())[:k])
+        for g, r in self.notices().items():
+            top = ", ".join(f"{name} ({score:.2f})" for name, score in r.top(k))
+            msg += f"; also changed (report only): '{g}' (p={r.p_value:.3g}; {top})"
         return msg
 
 
@@ -128,8 +140,10 @@ class DriftDetector:
                 results[name] = mmd_test(
                     X, Y, n_perm=self.n_perm, rng=self.rng, bandwidth=self._bandwidth[name], feature_names=names
                 )
-        p = min(1.0, min(r.p_value for r in results.values()) * len(results))
-        return DriftReport(drift=p < self.alpha, p_value=p, groups=results)
+        report_only = frozenset(n for n, g in self.reference.groups.items() if not g.alarm)
+        alarm = [r for n, r in results.items() if n not in report_only]
+        p = min(1.0, min(r.p_value for r in alarm) * len(alarm)) if alarm else 1.0
+        return DriftReport(drift=p < self.alpha, p_value=p, groups=results, report_only=report_only, alpha=self.alpha)
 
 
 @dataclass

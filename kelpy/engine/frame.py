@@ -13,6 +13,10 @@ A frame holds n samples, described by one or more named *groups*:
   (image embeddings, text embeddings, ...). Tested jointly with MMD.
 - ``categorical``: a length-n list of token lists (tool-call n-grams, event
   types, error codes, ...). Tested on aggregated counts with chi-square.
+
+A group with ``alarm=False`` is tested and reported but never raises drift on
+its own: use it for signals that also move for reasons outside the system being
+monitored, such as wall-clock latency.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ class Group:
     kind: GroupKind
     data: np.ndarray | list[list[str]]
     names: list[str] = field(default_factory=list)  # column names, numeric only
+    alarm: bool = True  # False: reported only, left out of the drift decision
 
     def __post_init__(self) -> None:
         if self.kind in ("numeric", "embedding"):
@@ -52,8 +57,8 @@ class Group:
     def take(self, idx: Sequence[int] | np.ndarray) -> "Group":
         idx = np.asarray(idx)
         if self.kind == "categorical":
-            return Group(self.kind, [self.data[i] for i in idx], self.names)
-        return Group(self.kind, self.data[idx], list(self.names))
+            return Group(self.kind, [self.data[i] for i in idx], self.names, self.alarm)
+        return Group(self.kind, self.data[idx], list(self.names), self.alarm)
 
 
 class FeatureFrame:
@@ -97,6 +102,6 @@ class FeatureFrame:
                 data = [tok for f in frames for tok in f.groups[name].data]
             else:
                 data = np.vstack([f.groups[name].data for f in frames])
-            groups[name] = Group(g.kind, data, list(g.names))
+            groups[name] = Group(g.kind, data, list(g.names), g.alarm)
         ts = np.concatenate([f.timestamps for f in frames])
         return FeatureFrame(groups, ts)

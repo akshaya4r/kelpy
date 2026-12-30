@@ -42,11 +42,14 @@ NUMERIC_FEATURES = [
     "n_errors",
     "n_unique_tools",
     "n_repeated_calls",  # same tool twice in a row: retries / loops
-    "duration_s",
     "input_tokens",
     "output_tokens",
     "answer_chars",
 ]
+# Wall-clock time depends on the machine and backends as much as on the agent, so it
+# is its own report-only group: tested and shown with every check, but it never
+# raises an alarm by itself (a slow machine is not a changed agent).
+LATENCY_FEATURES = ["duration_s"]
 
 
 def load_episodes(path: str | Path) -> list[dict]:
@@ -64,11 +67,15 @@ def _numeric(ep: dict) -> list[float]:
         sum(1 for s in steps if s.get("error")),
         len(set(tools)),
         repeated,
-        float(ep.get("duration_s") or sum(s.get("duration_s") or 0 for s in steps)),
         sum(s.get("input_tokens") or 0 for s in steps),
         sum(s.get("output_tokens") or 0 for s in steps),
         len(ep.get("final_answer") or ""),
     ]
+
+
+def _latency(ep: dict) -> list[float]:
+    steps = ep.get("steps", [])
+    return [float(ep.get("duration_s") or sum(s.get("duration_s") or 0 for s in steps))]
 
 
 def _tokens(ep: dict) -> list[str]:
@@ -83,11 +90,14 @@ def episodes_to_frame(
     episodes: Sequence[dict],
     embed_fn: Callable[[list[str]], np.ndarray] | None = None,
 ) -> FeatureFrame:
-    """Build a FeatureFrame with groups ``metrics`` (numeric), ``trajectory``
-    (categorical) and, if ``embed_fn`` is given, ``answer`` (embedding of the
-    final answers, e.g. from sentence-transformers)."""
+    """Build a FeatureFrame with groups ``metrics`` (numeric), ``latency``
+    (numeric, wall-clock duration, report-only), ``trajectory`` (categorical) and, if
+    ``embed_fn`` is given, ``answer`` (embedding of the final answers, e.g.
+    from sentence-transformers)."""
     groups = {
         "metrics": Group("numeric", np.array([_numeric(e) for e in episodes], dtype=float), list(NUMERIC_FEATURES)),
+        "latency": Group("numeric", np.array([_latency(e) for e in episodes], dtype=float), list(LATENCY_FEATURES),
+                         alarm=False),
         "trajectory": Group("categorical", [_tokens(e) for e in episodes]),
     }
     if embed_fn is not None:

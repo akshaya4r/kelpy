@@ -16,11 +16,12 @@ raw data ──adapter──▶ FeatureFrame ──▶ DriftDetector ──▶ S
 
 | group kind | example | test | attribution |
 |---|---|---|---|
-| `numeric` | steps per run, latency, tokens | per-feature KS, Bonferroni | which metric moved |
+| `numeric` | steps per run, tokens; latency (report-only) | per-feature KS, Bonferroni | which metric moved |
 | `embedding` | image / text embeddings | MMD (RBF, PCA fitted on held-out reference half, permutation p-value) | which principal directions moved |
 | `categorical` | tool-call bigrams, error markers | chi-square on token totals plus the largest per-token change in counts per run (2 × the smaller p); p-values by shuffling whole runs | which transitions changed, unseen ones named |
 
-Group p-values are Bonferroni-combined. `StreamMonitor` slides a window over the
+Group p-values are Bonferroni-combined. A group built with `alarm=False` is
+tested and shown in every report but left out of that decision. `StreamMonitor` slides a window over the
 stream and alarms only after `patience` consecutive positive checks, which keeps
 false alarms from repeated testing in check.
 
@@ -107,8 +108,12 @@ Results are written to `results/*/summary.md` and `scores.csv`.
   top of this interface.
 - **Embedding attribution** only names principal components. Mapping them back to
   something human-readable (example images or texts per direction) is open work.
-- **Latency features** react to infrastructure noise as well as agent behaviour.
-  Check the `none` condition before trusting duration-driven alarms.
+- **Latency** reacts to infrastructure noise as well as agent behaviour, so for
+  agents it is a report-only group (`latency`): a change shows up in the
+  explanation as "also changed (report only)" but never raises an alarm, so a
+  real backend slowdown alone will not page anyone. Shuffled-run checks cannot see this kind of
+  slowdown; only runs recorded in order show it. In the 7 Dec `input_shift`
+  run the model ran ~3x slower for episodes 70-109, inside the reference.
 - **Ollama is reached through its OpenAI-compatible endpoint** (`/v1`) so tool calls are native.
   LiteLLM's `ollama_chat` route fell back to prompt-based JSON that 7B models garble.
 - **Small local models** (7B) are weaker tool users than production API models.
