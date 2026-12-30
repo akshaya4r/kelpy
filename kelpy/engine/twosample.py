@@ -113,6 +113,29 @@ def ks_test(X: np.ndarray, Y: np.ndarray, feature_names: list[str]) -> TestResul
     return TestResult("ks", max(stats_) if stats_ else 0.0, p, dict(zip(feature_names, stats_)))
 
 
+# ----------------------------------------------------------------------------- run-level helpers
+
+
+def _run_counts(ref_tokens, cur_tokens) -> tuple[np.ndarray, list[str]]:
+    """One row of token counts per run (reference runs first), over the pooled vocabulary."""
+    runs = list(ref_tokens) + list(cur_tokens)
+    vocab = sorted({t for toks in runs for t in toks})
+    col = {t: j for j, t in enumerate(vocab)}
+    C = np.zeros((len(runs), len(vocab)))
+    for i, toks in enumerate(runs):
+        for t in toks:
+            C[i, col[t]] += 1
+    return C, vocab
+
+
+def _split_masks(N: int, n: int, B: int, rng: np.random.Generator) -> np.ndarray:
+    """B random reassignments of N runs: 1 marks the n runs put on the reference side."""
+    order = np.argsort(rng.random((B, N)), axis=1)
+    mask = np.zeros((B, N))
+    np.put_along_axis(mask, order[:, :n], 1.0, axis=1)
+    return mask
+
+
 # ----------------------------------------------------------------------------- chi-square
 
 
@@ -193,20 +216,10 @@ def chi2_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], min_expe
     chi2, _, _, expected = stats.chi2_contingency(table, correction=False)
     resid = np.abs((table[1] - expected[1]) / np.sqrt(expected[1] + 1e-9))
 
-    # Per-run count matrix over the pooled vocabulary, then B random splits.
-    vocab_all = sorted(set(ref) | set(cur))
-    col = {t: j for j, t in enumerate(vocab_all)}
-    runs = list(ref_tokens) + list(cur_tokens)
-    C = np.zeros((len(runs), len(vocab_all)))
-    for i, toks in enumerate(runs):
-        for t in toks:
-            C[i, col[t]] += 1
+    C, _ = _run_counts(ref_tokens, cur_tokens)
     n = len(ref_tokens)
     observed = _chi2_stats(C[:n].sum(0)[None], C[n:].sum(0)[None], min_expected)[0]
-    order = np.argsort(rng.random((n_perm, len(runs))), axis=1)
-    mask = np.zeros((n_perm, len(runs)))
-    np.put_along_axis(mask, order[:, :n], 1.0, axis=1)
-    R = mask @ C
+    R = _split_masks(len(C), n, n_perm, rng) @ C
     null = _chi2_stats(R, C.sum(0)[None] - R, min_expected)
     exceed = int((null >= observed - 1e-9 * max(1.0, observed)).sum())
     p_value = (exceed + 1) / (n_perm + 1)
@@ -217,3 +230,56 @@ def chi2_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], min_expe
         p_value = min(p_value, float(stats.norm.sf(z)))
     new_tokens = dict(sorted(((t, c) for t, c in cur.items() if t not in ref), key=lambda kv: -kv[1]))
     return TestResult("chi2", float(chi2), float(p_value), dict(zip(labels, resid.tolist())), new_tokens)
+
+
+# ----------------------------------------------------------------------------- run-level max
+
+
+def runmax_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], n_perm: int = 2000,
+                rng: np.random.Generator | None = None) -> TestResult:
+    """Largest standardized difference in per-run token counts, with a run-level permutation p-value.
+
+    For each token, the mean count per run in the window is compared with the
+    reference, divided by its standard error (run-to-run variance pooled over
+    both sides). The statistic is the largest squared difference over tokens.
+    Because it works on runs, a change confined to some runs (one task type
+    taking an extra step) stands out instead of being diluted by the total.
+
+    Attribution: |mean difference| / standard error per token. Tokens never seen
+    in the reference are scored by name and listed in ``new_tokens``.
+    """
+    rng = rng or np.random.default_rng(0)
+    C, vocab = _run_counts(ref_tokens, cur_tokens)
+    n, m = len(ref_tokens), len(cur_tokens)
+    var = C.var(0, ddof=1) if len(C) > 1 else np.zeros(C.shape[1])
+    keep = var > 0
+    if n == 0 or m == 0 or not keep.any():
+        return TestResult("runmax", 0.0, 1.0)
+    C, var = C[:, keep], var[keep]
+    names = [t for t, k in zip(vocab, keep) if k]
+    M = np.vstack([np.r_[np.ones(n), np.zeros(m)], _split_masks(n + m, n, n_perm, rng)])  # row 0: observed
+    d = (M @ C) / n - ((1 - M) @ C) / m
+    t2 = d ** 2 / (var * (1 / n + 1 / m))
+    stat = t2.max(1)
+    observed, null = stat[0], stat[1:]
+    p_value = (int((null >= observed - 1e-9 * max(1.0, observed)).sum()) + 1) / (n_perm + 1)
+    ref_vocab = {t for toks in ref_tokens for t in toks}
+    cur = Counter(t for toks in cur_tokens for t in toks)
+    new_tokens = dict(sorted(((t, c) for t, c in cur.items() if t not in ref_vocab), key=lambda kv: -kv[1]))
+    return TestResult("runmax", float(observed), float(p_value), dict(zip(names, np.sqrt(t2[0]).tolist())), new_tokens)
+
+
+def chi2_runmax_test(ref_tokens: list[list[str]], cur_tokens: list[list[str]], n_perm: int = 2000,
+                     rng: np.random.Generator | None = None) -> TestResult:
+    """Chi-square and run-level max together, Bonferroni-combined: p = 2 x the smaller p-value.
+
+    The chi-square on totals is strongest when the whole mix of tool calls
+    shifts; the run-level max when a change is confined to some runs. Requiring
+    either one at half the level keeps the combination valid without drift.
+    Attribution and statistic come from the run-level max.
+    """
+    rng = rng or np.random.default_rng(0)
+    a = chi2_test(ref_tokens, cur_tokens, n_perm=n_perm, rng=rng)
+    b = runmax_test(ref_tokens, cur_tokens, n_perm=n_perm, rng=rng)
+    return TestResult("chi2+runmax", b.statistic, min(1.0, 2 * min(a.p_value, b.p_value)), b.attribution,
+                      a.new_tokens or b.new_tokens)

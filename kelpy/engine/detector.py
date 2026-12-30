@@ -13,7 +13,9 @@ import numpy as np
 from sklearn.decomposition import PCA
 
 from .frame import FeatureFrame
-from .twosample import TestResult, _median_bandwidth, chi2_test, ks_test, mmd_test
+from .twosample import TestResult, _median_bandwidth, chi2_runmax_test, chi2_test, ks_test, mmd_test, runmax_test
+
+CATEGORICAL_TESTS = {"chi2+runmax": chi2_runmax_test, "chi2": chi2_test, "runmax": runmax_test}
 
 
 @dataclass
@@ -35,7 +37,7 @@ class DriftReport:
         r = self.groups[g]
         top = ", ".join(f"{name} ({score:.2f})" for name, score in r.top(k))
         msg = f"drift (p={self.p_value:.3g}) in group '{g}' via {r.test}; top: {top}"
-        if r.new_tokens and any(name == "<new>" for name, _ in r.top(k)):
+        if r.new_tokens and any(name == "<new>" or name in r.new_tokens for name, _ in r.top(k)):
             msg += "; <new> = " + ", ".join(f"{t} x{c}" for t, c in list(r.new_tokens.items())[:k])
         return msg
 
@@ -50,17 +52,23 @@ class DriftDetector:
         (fitted on the reference) before the MMD test.
     max_samples: windows larger than this are subsampled for the MMD test.
     n_perm: permutations for the MMD p-value.
-    n_perm_categorical: run-level permutations for the categorical (chi-square) p-value.
+    n_perm_categorical: run-level permutations for the categorical p-value.
         Counts are cheap to permute, so this can be much larger than ``n_perm``.
+    categorical_test: test for categorical groups (tool-call tokens). "chi2+runmax"
+        (default) combines the chi-square on token totals with the largest
+        per-token difference in counts per run; "chi2" and "runmax" use one alone.
     """
 
     def __init__(self, alpha: float = 0.01, max_dim: int = 32, max_samples: int = 400, n_perm: int = 200, seed: int = 0,
-                 n_perm_categorical: int = 2000):
+                 n_perm_categorical: int = 2000, categorical_test: str = "chi2+runmax"):
+        if categorical_test not in CATEGORICAL_TESTS:
+            raise ValueError(f"categorical_test must be one of {sorted(CATEGORICAL_TESTS)}")
         self.alpha = alpha
         self.max_dim = max_dim
         self.max_samples = max_samples
         self.n_perm = n_perm
         self.n_perm_categorical = n_perm_categorical
+        self.categorical_test = categorical_test
         self.rng = np.random.default_rng(seed)
         self.reference: FeatureFrame | None = None
         self._pca: dict[str, PCA] = {}
@@ -110,7 +118,8 @@ class DriftDetector:
             if ref_g.kind == "numeric":
                 results[name] = ks_test(ref_g.data, cur_g.data, ref_g.names)
             elif ref_g.kind == "categorical":
-                results[name] = chi2_test(ref_g.data, cur_g.data, n_perm=self.n_perm_categorical, rng=self.rng)
+                test = CATEGORICAL_TESTS[self.categorical_test]
+                results[name] = test(ref_g.data, cur_g.data, n_perm=self.n_perm_categorical, rng=self.rng)
             else:
                 pca = self._pca[name]
                 X = self._sub(self._ref_emb[name])

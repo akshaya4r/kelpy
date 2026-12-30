@@ -24,32 +24,39 @@ TASKS = {
 MIX = {"status": 0.3, "tier": 0.2, "in_stock": 0.2, "count_orders": 0.2, "total_spent": 0.1}
 
 
-def _tools(kind: str, rng: np.random.Generator, skip_rate: float) -> list[str]:
+def _tools(kind: str, rng: np.random.Generator, skip_rate: float, repeat_rate: float,
+           extra_lookup_rate: float) -> list[str]:
     tools = list(TASKS[kind])
+    if kind == "tier" and extra_lookup_rate and rng.random() < extra_lookup_rate:
+        tools.insert(1, "find_customer")  # drift option: an extra, unneeded lookup
     if kind == "total_spent":
         for _ in range(int(rng.integers(1, 7))):
             tools.append("get_order")
             if rng.random() >= skip_rate:  # drift option: the agent skips the price lookup
                 tools.append("get_product")
         tools.append("calculator")
-    if rng.random() < 0.1:  # an occasional redundant repeat of the last call
+    if rng.random() < repeat_rate:  # an occasional redundant repeat of the last call
         tools.append(tools[-1])
     return tools
 
 
 def simulate_episodes(n: int, rng: np.random.Generator, mix: dict[str, float] = MIX,
-                      skip_rate: float = 0.0, error_rate: float = 0.05) -> list[dict]:
+                      skip_rate: float = 0.0, error_rate: float = 0.05, repeat_rate: float = 0.1,
+                      extra_lookup_rate: float = 0.0) -> list[dict]:
     """``n`` independent episodes. With the defaults there is no drift.
 
     ``skip_rate`` > 0 makes the agent skip ``get_product`` for that share of the
     orders in ``total_spent`` runs (a behaviour change on longer runs only).
+    ``repeat_rate`` above its default 0.1 makes redundant repeated calls more
+    common in every task type. ``extra_lookup_rate`` > 0 adds an unneeded
+    ``find_customer`` call to that share of ``tier`` runs.
     """
     kinds, weights = list(mix), np.array(list(mix.values()), float)
     episodes = []
     for i in range(n):
         kind = kinds[rng.choice(len(kinds), p=weights / weights.sum())]
         steps = []
-        for tool in _tools(kind, rng, skip_rate):
+        for tool in _tools(kind, rng, skip_rate, repeat_rate, extra_lookup_rate):
             if rng.random() < error_rate:  # a model step that failed to produce a tool call
                 steps.append(_step(None, "Error while parsing tool call from model output", rng, len(steps)))
             steps.append(_step(tool, None, rng, len(steps)))
